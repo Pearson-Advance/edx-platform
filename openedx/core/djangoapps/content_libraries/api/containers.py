@@ -3,6 +3,10 @@ API for containers (Sections, Subsections, Units) in Content Libraries
 """
 from __future__ import annotations
 
+import logging
+import operator
+import typing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 from uuid import uuid4
@@ -15,6 +19,16 @@ from openedx_events.content_authoring.data import (
     ContentObjectChangedData,
     LibraryCollectionData,
     LibraryContainerData,
+)
+from openedx_content import api as content_api
+from openedx_content.models_api import Container
+from openedx_events.content_authoring.data import LibraryContainerData
+from openedx_events.content_authoring.signals import LIBRARY_CONTAINER_DELETED
+
+from ..models import ContentLibrary
+from .block_metadata import (
+    LibraryXBlockMetadata,
+    library_component_usage_key,
 )
 from openedx_events.content_authoring.signals import (
     CONTENT_OBJECT_ASSOCIATIONS_CHANGED,
@@ -49,9 +63,11 @@ if typing.TYPE_CHECKING:
 # 🛑 UNSTABLE: All APIs related to containers are unstable until we've figured
 #              out our approach to dynamic content (randomized, A/B tests, etc.)
 __all__ = [
+    "ContainerChildMetadata",
     "get_container",
     "create_container",
     "get_container_children",
+    "get_container_children_list",
     "get_container_children_count",
     "update_container",
     "delete_container",
@@ -65,6 +81,15 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ContainerChildMetadata:
+    """
+    Class that represents limited metadata about a child entity of a container
+    """
+    display_name: str
+    key: LibraryUsageLocatorV2 | LibraryContainerLocator
 
 
 def get_container(
@@ -436,37 +461,51 @@ def get_container_children(
     published=False,
 ) -> list[LibraryXBlockMetadata | ContainerMetadata]:
     """
-    [ 🛑 UNSTABLE ] Get the entities contained in the given container
-    (e.g. the components/xblocks in a unit, units in a subsection, subsections in a section)
+    [ 🛑 UNSTABLE ] Get the entities contained in the given container (e.g. the
+    components in a unit, units in a subsection, subsections in a section).
     """
     container = get_container_from_key(container_key)
     container_type = ContainerType(container_key.container_type)
 
-    match container_type:
-        case ContainerType.Unit:
-            child_components = content_api.get_components_in_unit(container.unit, published=published)
-            return [LibraryXBlockMetadata.from_component(
-                container_key.lib_key,
-                entry.component
-            ) for entry in child_components]
-        case ContainerType.Subsection:
-            child_units = content_api.get_units_in_subsection(container.subsection, published=published)
-            return [ContainerMetadata.from_container(
-                container_key.lib_key,
-                entry.unit
-            ) for entry in child_units]
-        case ContainerType.Section:
-            child_subsections = content_api.get_subsections_in_section(container.section, published=published)
-            return [ContainerMetadata.from_container(
-                container_key.lib_key,
-                entry.subsection,
-            ) for entry in child_subsections]
-        case _:
-            child_entities = content_api.get_entities_in_container(container, published=published)
-            return [ContainerMetadata.from_container(
-                container_key.lib_key,
-                entry.entity
-            ) for entry in child_entities]
+    child_entities = content_api.get_entities_in_container(container, published=published)
+    result: list[LibraryXBlockMetadata | ContainerMetadata] = []
+    for entry in child_entities:
+        if hasattr(entry.entity, "component"):  # the child is a Component
+            result.append(LibraryXBlockMetadata.from_component(
+                container_key.lib_key, entry.entity.component, use_published=published,
+            ))
+        else:
+            assert isinstance(entry.entity.container, Container)
+            result.append(ContainerMetadata.from_container(
+                container_key.lib_key, entry.entity.container, use_published=published,
+            ))
+    return result
+
+
+def get_container_children_list(
+    container_key: LibraryContainerLocator, *,
+    published: bool,
+) -> list[ContainerChildMetadata]:
+    """
+    [ 🛑 UNSTABLE ] Get the entities contained in the given container (e.g. the
+    components/xblocks in a unit, units in a subsection, subsections in a section)
+
+    Returns a list of ``ContainerChildMetadata`` objects (which give only each
+    child's display name and opaque key, though the opaque key also includes
+    information on what "type" of component/container it is).
+    """
+    container = get_container_from_key(container_key)
+    result: list[ContainerChildMetadata] = []
+    for entry in content_api.get_entities_in_container(container, published=published):
+        key: LibraryUsageLocatorV2 | LibraryContainerLocator
+        if hasattr(entry.entity, "component"):  # the child is a Component
+            key = library_component_usage_key(container_key.lib_key, entry.entity.component)
+        else:
+            assert isinstance(entry.entity.container, Container)
+            key = library_container_locator(container_key.lib_key, entry.entity.container)
+        display_name = entry.entity_version.title
+        result.append(ContainerChildMetadata(display_name=display_name, key=key))
+    return result
 
 
 def get_container_children_count(
@@ -570,7 +609,7 @@ def get_containers_contains_item(
     key: LibraryUsageLocatorV2 | LibraryContainerLocator
 ) -> list[ContainerMetadata]:
     """
-    [ 🛑 UNSTABLE ] Get containers that contains the item, that can be a component or another container.
+    [ 🛑 UNSTABLE ] Get list of draft containers that contain the item. Item can be a component or another container.
     """
     item: Component | Container
 
