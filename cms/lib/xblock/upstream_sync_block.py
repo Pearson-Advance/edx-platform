@@ -97,11 +97,18 @@ def _load_upstream_block(downstream: XBlock, user: User) -> XBlock:
     """
     # We import load_block here b/c UpstreamSyncMixin is used by cms/envs, which loads before the djangoapps are ready.
     from openedx.core.djangoapps.xblock.api import load_block, CheckPerm, LatestVersion  # pylint: disable=wrong-import-order
+    from common.djangoapps.student.auth import has_studio_write_access  # pylint: disable=import-outside-toplevel
+
+    course_key = downstream.usage_key.context_key
+    can_manage_course = bool(course_key) and has_studio_write_access(
+        user, course_key, service_variant="cms",
+    )
+
     try:
         lib_block: XBlock = load_block(
             LibraryUsageLocatorV2.from_string(downstream.upstream),
             user,
-            check_permission=CheckPerm.CAN_READ_AS_AUTHOR,
+            check_permission=None if can_manage_course else CheckPerm.CAN_READ_AS_AUTHOR,
             version=LatestVersion.PUBLISHED,
         )
     except (NotFound, PermissionDenied) as exc:
