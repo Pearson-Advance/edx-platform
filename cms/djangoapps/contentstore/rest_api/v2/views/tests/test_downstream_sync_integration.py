@@ -7,8 +7,10 @@ from typing import Any
 from xml.etree import ElementTree
 
 import ddt
-from opaque_keys.edx.keys import UsageKey
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from freezegun import freeze_time
+from opaque_keys.edx.keys import UsageKey
 
 from openedx.core.djangoapps.content_libraries.tests import ContentLibrariesRestApiTest
 from cms.djangoapps.contentstore.xblock_storage_handlers.xblock_helpers import get_block_key_string
@@ -1410,3 +1412,98 @@ class CourseToLibraryTestCase(ContentLibrariesRestApiTest, ImmediateOnCommitMixi
                 >multi select...</problem>
             </vertical>
         """)
+
+    # Adding library components to a problem bank (itembank) skips components the bank already contains.
+
+    def _create_problem_bank(self) -> str:
+        """ Create an empty problem bank in the course unit and return its usage key """
+        bank = BlockFactory.create(category="itembank", parent=self.course_unit, display_name="Bank")
+        return str(bank.location)
+
+    def test_problem_bank_skips_duplicate(self):
+        """
+        Adding a library component that the problem bank already contains creates nothing and returns the
+        existing child, flagged as skipped.
+        """
+        bank_id = self._create_problem_bank()
+        first = self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"])
+        assert "skipped_duplicate" not in first
+        children_before = self._get_course_block_children(bank_id)
+
+        second = self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"])
+
+        assert second == {
+            "locator": first["locator"],
+            "courseKey": first["courseKey"],
+            "upstreamRef": self.upstream_problem1["id"],
+            "parent_locator": bank_id,
+            "skipped_duplicate": True,
+        }
+        assert self._get_course_block_children(bank_id) == children_before
+
+    def test_problem_bank_adds_mixed_selection_in_order(self):
+        """
+        In a sequence of adds, new components are added in order and the ones already in the bank are skipped.
+        """
+        bank_id = self._create_problem_bank()
+        first = self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"])
+
+        results = [
+            self._create_block_from_upstream("problem", bank_id, self.upstream_problem2["id"]),
+            self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"]),
+            self._create_block_from_upstream("html", bank_id, self.upstream_html1["id"]),
+            # The same component twice in one submission: the second sees the first's copy.
+            self._create_block_from_upstream("html", bank_id, self.upstream_html1["id"]),
+        ]
+
+        assert [r.get("skipped_duplicate", False) for r in results] == [False, True, False, True]
+        assert self._get_course_block_children(bank_id) == [
+            first["locator"], results[0]["locator"], results[2]["locator"],
+        ]
+
+    def test_problem_bank_ignores_unlinked_and_unparseable_children(self):
+        """
+        A child with no upstream (unlinked) or an unparseable upstream doesn't count as a duplicate, and doesn't
+        cause an error.
+        """
+        bank_id = self._create_problem_bank()
+        first = self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"])
+        store = modulestore()
+        child = store.get_item(UsageKey.from_string(first["locator"]))
+        child.upstream = None
+        store.update_item(child, self.user.id)
+        BlockFactory.create(
+            category="problem", parent=store.get_item(UsageKey.from_string(bank_id)), upstream="not a key",
+        )
+
+        result = self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"])
+
+        assert "skipped_duplicate" not in result
+        assert len(self._get_course_block_children(bank_id)) == 3
+
+    def test_problem_bank_query_count_does_not_grow(self):
+        """
+        Checking for duplicates loads the bank once, so the number of queries doesn't grow with the bank's size.
+        """
+        bank_id = self._create_problem_bank()
+        self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"])
+        with CaptureQueriesContext(connection) as small:
+            self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"])
+        self._create_block_from_upstream("problem", bank_id, self.upstream_problem2["id"])
+        self._create_block_from_upstream("html", bank_id, self.upstream_html1["id"])
+        with CaptureQueriesContext(connection) as large:
+            self._create_block_from_upstream("problem", bank_id, self.upstream_problem1["id"])
+
+        assert len(large.captured_queries) == len(small.captured_queries)
+
+    def test_duplicate_allowed_outside_problem_bank(self):
+        """
+        Units can hold two copies of the same library component, so adding one to a unit twice still creates two.
+        """
+        unit_id = str(self.course_unit.location)
+        first = self._create_block_from_upstream("problem", unit_id, self.upstream_problem1["id"])
+        second = self._create_block_from_upstream("problem", unit_id, self.upstream_problem1["id"])
+
+        assert "skipped_duplicate" not in second
+        assert second["locator"] != first["locator"]
+        assert self._get_course_block_children(unit_id) == [first["locator"], second["locator"]]

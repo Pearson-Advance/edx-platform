@@ -9,6 +9,9 @@ define(['jquery', 'underscore', 'gettext', 'js/views/modals/base_modal'],
 function($, _, gettext, BaseModal) {
     'use strict';
 
+    // The picker most recently opened in the course authoring MFE (see showComponentPicker).
+    var activeEmbeddedPicker = null;
+
     var SelectV2LibraryContent = BaseModal.extend({
         options: $.extend({}, BaseModal.prototype.options, {
             modalName: 'add-components-from-library',
@@ -40,6 +43,9 @@ function($, _, gettext, BaseModal) {
                 }
                 if (event.data?.type === 'addSelectedComponentsToBank') {
                     this.selections = event.data.payload.selectedComponents;
+                    // When embedded in the MFE, this modal is never shown or hidden, so `hide` doesn't remove the
+                    // listener. Remove it here: a listener left behind would add the next selection a second time.
+                    this.cleanupListener();
                     this.callback(this.selections);
                 }
             };
@@ -81,6 +87,12 @@ function($, _, gettext, BaseModal) {
             this.contentPickerUrl = contentPickerUrl;
             this.callback = callback;
             if (isIframeEmbed) {
+                // The MFE shows the picker, and may close it without telling us (e.g. Cancel), so a picker opened
+                // earlier can still be listening. Only the most recently opened picker may receive the selection.
+                if (activeEmbeddedPicker && activeEmbeddedPicker !== this) {
+                    activeEmbeddedPicker.cleanupListener();
+                }
+                activeEmbeddedPicker = this;
                 window.parent.postMessage(
                     {
                         type: 'showMultipleComponentPicker',
