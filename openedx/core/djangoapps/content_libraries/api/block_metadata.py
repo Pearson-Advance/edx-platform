@@ -60,7 +60,6 @@ class LibraryXBlockMetadata(PublishableItem):
             usage_key=usage_key,
             display_name=published.title if use_published else draft.title,
             created=component.created,
-            created_by=component.created_by.username if component.created_by else None,
             modified=published.created if use_published else draft.created,
             draft_version_num=draft.version_num if draft else None,
             published_version_num=published.version_num if published else None,

@@ -142,8 +142,8 @@ class ContainerMetadata(PublishableItem):
 
         return cls(
             container_key=container_key,
-            container_type_code=container_key.container_type,
-            container_id=container.id,
+            container_type=container_type,
+            container_pk=container.pk,
             display_name=published.title if use_published else draft.title,
             created=container.created,
             modified=published.created if use_published else draft.created,
