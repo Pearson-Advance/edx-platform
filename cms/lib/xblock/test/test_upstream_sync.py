@@ -2,6 +2,8 @@
 Test CMS's upstream->downstream syncing system
 """
 import datetime
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
 
 import ddt
 from organizations.api import ensure_organization
@@ -652,3 +654,113 @@ class UpstreamTestCase(ModuleStoreTestCase):
         # data is overridden
         assert downstream.data == "<html><body>Upstream content V2</body></html>"
         assert downstream.downstream_customized == ["display_name"]
+
+class LegacyCourseSyncAuthorizationTest(TestCase):
+    """
+    Regression tests for Ulmo's legacy course authorization
+    during upstream Library synchronization.
+    """
+
+    def test_block_sync_permission_selection(self):
+        from cms.lib.xblock import upstream_sync_block as block_sync
+        from openedx.core.djangoapps.xblock.api import CheckPerm
+
+        downstream = MagicMock()
+        downstream.upstream = "test-upstream"
+        downstream.usage_key.context_key = "course-v1:Test+Course+Run"
+        user = MagicMock()
+
+        for allowed in (True, False):
+            with self.subTest(course_write_access=allowed):
+                with (
+                    patch(
+                        "common.djangoapps.student.auth.has_studio_write_access",
+                        return_value=allowed,
+                    ) as has_write,
+                    patch.object(
+                        block_sync.LibraryUsageLocatorV2,
+                        "from_string",
+                    ),
+                    patch(
+                        "openedx.core.djangoapps.xblock.api.load_block"
+                    ) as load_block,
+                ):
+                    block_sync._load_upstream_block(downstream, user)
+
+                has_write.assert_called_once_with(
+                    user,
+                    downstream.usage_key.context_key,
+                    service_variant="cms",
+                )
+
+                expected = (
+                    None if allowed else CheckPerm.CAN_READ_AS_AUTHOR
+                )
+                self.assertEqual(
+                    load_block.call_args.kwargs["check_permission"],
+                    expected,
+                )
+
+    def test_container_sync_permission_selection(self):
+        from opaque_keys.edx.locator import LibraryContainerLocator
+        from cms.lib.xblock import upstream_sync_container as container_sync
+
+        downstream = MagicMock()
+        downstream.usage_key.context_key = "course-v1:Test+Course+Run"
+        user = MagicMock()
+
+        link = MagicMock()
+        link.upstream_key = MagicMock(spec=LibraryContainerLocator)
+        link.version_available = 3
+
+        for allowed in (True, False):
+            with self.subTest(course_write_access=allowed):
+                with (
+                    patch.object(
+                        container_sync.UpstreamLink,
+                        "get_for_block",
+                        return_value=link,
+                    ),
+                    patch(
+                        "common.djangoapps.student.auth.has_studio_write_access",
+                        return_value=allowed,
+                    ) as has_write,
+                    patch.object(
+                        container_sync.lib_api,
+                        "require_permission_for_library_key",
+                    ) as require_library_permission,
+                    patch.object(container_sync.lib_api, "get_container"),
+                    patch.object(
+                        container_sync.lib_api,
+                        "get_container_children",
+                        return_value=[],
+                    ),
+                    patch.object(
+                        container_sync, "_update_customizable_fields"
+                    ),
+                    patch.object(
+                        container_sync, "_update_non_customizable_fields"
+                    ),
+                    patch.object(container_sync, "_update_tags"),
+                ):
+                    container_sync.sync_from_upstream_container(
+                        downstream, user
+                    )
+
+                has_write.assert_called_once_with(
+                    user,
+                    downstream.usage_key.context_key,
+                    service_variant="cms",
+                )
+
+                if allowed:
+                    require_library_permission.assert_not_called()
+                else:
+                    require_library_permission.assert_called_once_with(
+                        link.upstream_key.lib_key,
+                        user,
+                        permission=(
+                            container_sync.lib_api.permissions
+                            .CAN_VIEW_THIS_CONTENT_LIBRARY
+                        ),
+                    )

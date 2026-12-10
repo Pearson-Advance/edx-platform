@@ -1615,3 +1615,60 @@ class GetDownstreamDeletedUpstream(
         }
 
         self.assertDictEqual(data[0], expected_results)
+
+class PostDownstreamSyncLegacyPermissionTest(
+    _BaseDownstreamViewTestMixin,
+    ImmediateOnCommitMixin,
+    SharedModuleStoreTestCase,
+):
+    """
+    Verify upstream synchronization using Ulmo's legacy course roles.
+    """
+
+    def test_course_staff_can_sync_without_library_access(self):
+        """
+        Course Staff can sync linked blocks and containers without
+        explicit membership in the source Library.
+        """
+        assert lib_api.get_library_user_permissions(
+            self.library_key, self.course_user,
+        ) is None
+
+        self.client.force_login(self.course_user)
+
+        for usage_key in (
+            self.downstream_unit_key,
+            self.downstream_html_key,
+        ):
+            with self.subTest(usage_key=str(usage_key)):
+                response = self.client.post(
+                    f"/api/contentstore/v2/downstreams/{usage_key}/sync"
+                )
+                assert response.status_code == 200, (
+                    f"Expected HTTP 200, got {response.status_code}: "
+                    f"{getattr(response, 'data', '')}"
+                )
+
+    def test_users_without_course_write_access_cannot_sync(self):
+        """
+        Users without course write access cannot sync, even when
+        they have explicit read access to the source Library.
+        """
+        for user in (self.simple_user, self.lib_user):
+            self.client.force_login(user)
+
+            for usage_key in (
+                self.downstream_unit_key,
+                self.downstream_html_key,
+            ):
+                with self.subTest(
+                    username=user.username,
+                    usage_key=str(usage_key),
+                ):
+                    response = self.client.post(
+                        f"/api/contentstore/v2/downstreams/{usage_key}/sync"
+                    )
+                    assert response.status_code == 404, (
+                        f"Expected HTTP 404, got {response.status_code}: "
+                        f"{getattr(response, 'data', '')}"
+                    )

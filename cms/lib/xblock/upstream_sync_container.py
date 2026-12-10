@@ -36,15 +36,27 @@ def sync_from_upstream_container(
 
     Should children be handled in here? Maybe if sync_from_upstream_block
     were updated to handle static assets and also save changes to modulestore.
+
+    The source Library permission check is skipped when the user has
+    Studio write access to the downstream course.
     """
     link = UpstreamLink.get_for_block(downstream)  # can raise UpstreamLinkException
     if not isinstance(link.upstream_key, LibraryContainerLocator):
         raise TypeError("sync_from_upstream_container() only supports Container upstreams, not containers")
-    lib_api.require_permission_for_library_key(  # TODO: should permissions be checked at this low level?
-        link.upstream_key.lib_key,
-        user,
-        permission=lib_api.permissions.CAN_VIEW_THIS_CONTENT_LIBRARY,
+
+    from common.djangoapps.student.auth import has_studio_write_access  # pylint: disable=import-outside-toplevel
+
+    # Use Ulmo's Studio course-write permission; otherwise check the source library.
+    course_key = downstream.usage_key.context_key
+    can_manage_course = bool(course_key) and has_studio_write_access(
+        user, course_key, service_variant="cms",
     )
+    if not can_manage_course:
+        lib_api.require_permission_for_library_key(  # TODO: should permissions be checked at this low level?
+            link.upstream_key.lib_key,
+            user,
+            permission=lib_api.permissions.CAN_VIEW_THIS_CONTENT_LIBRARY,
+        )
     upstream_meta = lib_api.get_container(link.upstream_key)
     upstream_children = lib_api.get_container_children(link.upstream_key, published=True)
     _update_customizable_fields(upstream=upstream_meta, downstream=downstream, only_fetch=False)
