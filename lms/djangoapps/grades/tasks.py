@@ -3,6 +3,7 @@ This module contains tasks for asynchronous execution of grade updates.
 """
 from logging import getLogger
 
+from ccx_keys.locator import CCXBlockUsageLocator
 from celery import shared_task
 from celery_utils.persist_on_failure import LoggedPersistOnFailureTask
 from django.conf import settings
@@ -37,6 +38,7 @@ from .exceptions import ScoreNotFoundError
 from .grade_utils import are_grades_frozen
 from .signals.signals import SUBSECTION_SCORE_CHANGED
 from .subsection_grade_factory import SubsectionGradeFactory
+from .submission_scores import ccx_open_assessment_scores
 from .transformer import GradesTransformer
 
 log = getLogger(__name__)
@@ -269,13 +271,14 @@ def _has_db_updated_with_new_score(self, scored_block_usage_key, **kwargs):
         found_modified_time = score.modified if score is not None else None
 
     elif kwargs['score_db_table'] == ScoreDatabaseTableEnum.submissions:
-        score = sub_api.get_score(
-            {
-                "student_id": kwargs['anonymous_user_id'],
-                "course_id": str(scored_block_usage_key.course_key),
-                "item_id": str(scored_block_usage_key),
-            }
-        )
+        course, item = scored_block_usage_key.course_key, str(scored_block_usage_key)
+        if (isinstance(scored_block_usage_key, CCXBlockUsageLocator) and
+                scored_block_usage_key.block_type == 'openassessment'):
+            score = ccx_open_assessment_scores(course, kwargs['anonymous_user_id'], [item]).get(item)
+        else:
+            score = sub_api.get_score({
+                'student_id': kwargs['anonymous_user_id'], 'course_id': str(course), 'item_id': item,
+            })
         found_modified_time = score['created_at'] if score is not None else None
     else:
         assert kwargs['score_db_table'] == ScoreDatabaseTableEnum.overrides

@@ -234,6 +234,12 @@ class BaseStudentModuleHistory(models.Model):
 
         return history_entries
 
+    @classmethod
+    def request_history_id(cls, student_module_id):
+        """Return the version written by this request, even if a later request has already saved."""
+        history_ids = RequestCache('studentmodulehistory').get_cached_response(cls.REQUEST_CACHE_KEY)
+        return history_ids.get_value_or_default({}).get(student_module_id)
+
     @staticmethod
     def save_history_entry(student_module, history_model_cls, request_cache_key):
         """
@@ -285,6 +291,8 @@ class StudentModuleHistory(BaseStudentModuleHistory):
         app_label = "courseware"
         get_latest_by = "created"
 
+    REQUEST_CACHE_KEY = "lms.djangoapps.courseware.models.student_module_history_map"
+
     student_module = models.ForeignKey(StudentModule, db_index=True, db_constraint=False, on_delete=models.CASCADE)
 
     def __repr__(self):
@@ -309,7 +317,7 @@ class StudentModuleHistory(BaseStudentModuleHistory):
         BaseStudentModuleHistory.save_history_entry(
             instance,
             StudentModuleHistory,
-            "lms.djangoapps.courseware.models.student_module_history_map"
+            StudentModuleHistory.REQUEST_CACHE_KEY
         )
 
     # When the extended studentmodulehistory table exists, don't save

@@ -44,5 +44,6 @@ class GradesConfig(AppConfig):
         # included from the signal handlers
         from .signals import handlers  # pylint: disable=unused-import
         if settings.FEATURES.get('ENABLE_SPECIAL_EXAMS'):
+            from . import exam_attempt_grades  # pylint: disable=unused-import
             from .services import GradesService
             set_runtime_service('grades', GradesService())
