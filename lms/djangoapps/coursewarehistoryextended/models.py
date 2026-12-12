@@ -40,6 +40,8 @@ class StudentModuleHistoryExtended(BaseStudentModuleHistory):
             ),
         ]
 
+    REQUEST_CACHE_KEY = "lms.djangoapps.coursewarehistoryextended.models.student_module_history_extended_map"
+
     id = UnsignedBigIntAutoField(primary_key=True)  # pylint: disable=invalid-name
 
     student_module = models.ForeignKey(StudentModule, db_index=False, db_constraint=False, on_delete=models.DO_NOTHING)
@@ -54,7 +56,7 @@ class StudentModuleHistoryExtended(BaseStudentModuleHistory):
         BaseStudentModuleHistory.save_history_entry(
             instance,
             StudentModuleHistoryExtended,
-            "lms.djangoapps.coursewarehistoryextended.models.student_module_history_extended_map"
+            StudentModuleHistoryExtended.REQUEST_CACHE_KEY
         )
 
     @receiver(post_delete, sender=StudentModule)

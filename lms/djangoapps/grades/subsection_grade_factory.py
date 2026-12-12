@@ -6,6 +6,7 @@ SubsectionGrade Factory Class
 from collections import OrderedDict
 from logging import getLogger
 
+from ccx_keys.locator import CCXLocator
 from django.conf import settings
 from lazy import lazy
 from submissions import api as submissions_api
@@ -19,6 +20,7 @@ from openedx.core.lib.grade_utils import is_score_higher_or_equal
 
 from .course_data import CourseData
 from .subsection_grade import CreateSubsectionGrade, ReadSubsectionGrade, ZeroSubsectionGrade
+from .submission_scores import ccx_open_assessment_scores
 
 log = getLogger(__name__)
 
@@ -130,8 +132,18 @@ class SubsectionGradeFactory:
         Lazily queries and returns the scores stored by the
         Submissions API for the course, while caching the result.
         """
-        anonymous_user_id = anonymous_id_for_user(self.student, self.course_data.course_key)
-        return submissions_api.get_scores(str(self.course_data.course_key), anonymous_user_id)
+        course = self.course_data.course_key
+        anonymous_user_id = anonymous_id_for_user(self.student, course)
+        scores = submissions_api.get_scores(str(course), anonymous_user_id)
+        if isinstance(course, CCXLocator):
+            components = [str(key) for key in self.course_data.structure
+                          if key.course_key == course and key.block_type == 'openassessment']
+            for component, score in ccx_open_assessment_scores(course, anonymous_user_id, components).items():
+                if score is None:
+                    scores.pop(component, None)
+                else:
+                    scores[component] = score
+        return scores
 
     def _get_bulk_cached_grade(self, subsection):
         """

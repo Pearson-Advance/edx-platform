@@ -35,6 +35,7 @@ from .. import events
 from ..constants import GradeOverrideFeatureEnum, ScoreDatabaseTableEnum
 from ..course_grade_factory import CourseGradeFactory
 from ..scores import weighted_score
+from ..submission_scores import submission_grading_course
 from .signals import (
     COURSE_GRADE_PASSED_FIRST_TIME,
     PROBLEM_RAW_SCORE_CHANGED,
@@ -69,6 +70,9 @@ def submissions_score_set_handler(sender, **kwargs):  # pylint: disable=unused-a
     usage_id = kwargs['item_id']
     user = user_by_anonymous_id(kwargs['anonymous_user_id'])
     if user is None:
+        return
+    course_id = submission_grading_course(course_id, usage_id, user, kwargs['anonymous_user_id'])
+    if not course_id:
         return
     if points_possible == 0:
         # This scenario is known to not succeed, see TNL-6559 for details.
@@ -105,6 +109,9 @@ def submissions_score_reset_handler(sender, **kwargs):  # pylint: disable=unused
     usage_id = kwargs['item_id']
     user = user_by_anonymous_id(kwargs['anonymous_user_id'])
     if user is None:
+        return
+    course_id = submission_grading_course(course_id, usage_id, user, kwargs['anonymous_user_id'])
+    if not course_id:
         return
 
     PROBLEM_WEIGHTED_SCORE_CHANGED.send(

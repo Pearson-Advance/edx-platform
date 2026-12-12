@@ -15,6 +15,7 @@ from collections import defaultdict, namedtuple
 from hashlib import sha1
 
 from django.apps import apps
+from django.conf import settings
 from django.db import models, IntegrityError, transaction
 from openedx_events.learning.data import CourseData, PersistentCourseGradeData
 from openedx_events.learning.signals import PERSISTENT_GRADE_SUMMARY_CHANGED
@@ -863,3 +864,21 @@ class PersistentSubsectionGradeOverride(models.Model):
     @classmethod
     def clear_prefetched_overrides_for_learner(cls, user_id, course_key):
         get_cache(cls._CACHE_NAMESPACE).pop((user_id, str(course_key)), None)
+
+
+class ExamAttemptSubmission(models.Model):
+    """The accepted individual Open Assessment response for a native exam sitting.
+
+    The exam service archives and deletes its live attempt row on learner reset.
+    Keep its immutable primary key so delayed grading survives that operation.
+
+    .. no_pii:
+    """
+
+    attempt_id = models.PositiveBigIntegerField(primary_key=True)
+    submission = models.OneToOneField('submissions.Submission', null=True, on_delete=models.SET_NULL)
+    subsection = UsageKeyField(max_length=255)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+
+    class Meta:
+        app_label = 'grades'
