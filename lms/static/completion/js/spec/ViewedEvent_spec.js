@@ -50,6 +50,46 @@ describe('ElementViewing', () => {
         jasmine.clock().uninstall();
     });
 
+    it('counts time in the middle of a tall block in the Learning MFE and still requires both edges', () => {
+        // eslint-disable-next-line no-undef
+        const clock = jasmine.clock();
+        clock.mockDate(new Date(1000));
+        const element = { getBoundingClientRect: () => ({ top: 0, bottom: 2000 }) };
+        const viewing = new ElementViewing(element, 5000, () => {});
+        const view = (topPosition) => ViewedEventTracker.prototype.handleVisibilityMessage.call(
+            { elementViewings: [viewing] },
+            { data: { type: 'unit.visibilityStatus', data: { topPosition, viewportHeight: 600 } } },
+        );
+
+        view(50);
+        clock.tick(1000);
+        view(-500);
+        clock.tick(8000);
+        expect(viewing.hasBeenViewed).toBeFalsy();
+        view(-1500);
+        expect(viewing.hasBeenViewed).toBeTruthy();
+    });
+
+    it('adds visible intervals without counting time outside the viewport', () => {
+        // eslint-disable-next-line no-undef
+        const clock = jasmine.clock();
+        clock.mockDate(new Date(1000));
+        const viewing = new ElementViewing({}, 5000, () => {});
+        viewing.markTopSeen();
+        viewing.markBottomSeen();
+        for (let visit = 0; visit < 2; visit += 1) {
+            viewing.handleVisible();
+            clock.tick(2000);
+            viewing.handleNotVisible();
+            clock.tick(6000);
+        }
+        viewing.handleVisible();
+        clock.tick(999);
+        expect(viewing.hasBeenViewed).toBeFalsy();
+        clock.tick(1);
+        expect(viewing.hasBeenViewed).toBeTruthy();
+    });
+
     it('calls checkIfViewed when enough time has elapsed', () => {
         const viewing = new ElementViewing({}, 500, () => {});
         // eslint-disable-next-line no-undef

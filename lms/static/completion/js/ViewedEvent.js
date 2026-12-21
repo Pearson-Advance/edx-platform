@@ -55,7 +55,7 @@ export class ElementViewing {
 
     handleNotVisible() {
         if (this.becameVisibleAt) {
-            this.seenForMs = Date.now() - this.becameVisibleAt;
+            this.seenForMs += Date.now() - this.becameVisibleAt;
         }
         this.becameVisibleAt = undefined;
     }
@@ -211,7 +211,7 @@ export class ViewedEventTracker {
                   visible = true;
               }
 
-              if (visible) {
+              if (visible || (elTopPosition < 0 && elBottomPosition > viewportHeight)) {
                   elv.handleVisible();
               } else {
                   elv.handleNotVisible();
