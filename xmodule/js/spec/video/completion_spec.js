@@ -71,6 +71,37 @@
             expect(state.completionHandler.markCompletion).toHaveBeenCalled();
         });
 
+        describe('after a failed completion request', function() {
+            var requests;
+
+            beforeEach(function() {
+                requests = [];
+                $.ajax.and.callFake(function(options) {
+                    if (options.url === state.config.publishCompletionUrl) {
+                        requests.push(options);
+                    }
+                });
+                spyOn(window.console, 'warn');
+                state.el.trigger('timeupdate', 24.0);
+                requests[0].error({status: 503});
+            });
+
+            it('retries on a later time update after the repost delay', function() {
+                state.el.trigger('timeupdate', 25.0);
+                expect(requests.length).toBe(1);
+                state.el.trigger('timeupdate', 27.0);
+                expect(requests.length).toBe(2);
+            });
+
+            it('retries when playback ends and stops after success', function() {
+                state.el.trigger('ended');
+                expect(requests.length).toBe(2);
+                requests[1].success();
+                state.el.trigger('ended');
+                expect(requests.length).toBe(2);
+            });
+        });
+
         it('calls the completion api if the video is age restricted', function() {
             spyOn(state, 'youtubeId').and.returnValue('fakeYouTubeID');
             spyOn(state.completionHandler, 'markCompletion').and.callThrough();
