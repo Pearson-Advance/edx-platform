@@ -169,7 +169,7 @@ VideoCompletionHandler.prototype = {
                 },
                 error: function(xhr) {
                     /* eslint-disable no-console */
-                    self.complete = false;
+                    self.isComplete = false;
                     errmsg = 'Failed to submit completion';
                     if (xhr.responseJSON !== undefined) {
                         errmsg += ': ' + xhr.responseJSON.error;
