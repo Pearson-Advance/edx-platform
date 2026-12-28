@@ -29,6 +29,8 @@ from edx_proctoring.api import (
 )
 from edx_proctoring.exceptions import ProctoredExamNotFoundException
 from help_tokens.core import HelpUrlExpert
+from opaque_keys import InvalidKeyError
+from opaque_keys.edx.keys import UsageKey
 from opaque_keys.edx.locator import LibraryUsageLocator, LibraryUsageLocatorV2
 from pytz import UTC
 from xblock.core import XBlock
@@ -633,6 +635,32 @@ def sync_library_content(
     return static_file_notices
 
 
+def _find_child_with_upstream(store, parent_key, upstream_ref):
+    """
+    Return the direct child of ``parent_key`` that is linked to the library item ``upstream_ref``, or None.
+
+    Keys are compared parsed, so formatting differences in the stored strings don't matter. The library version is
+    ignored: an outdated copy still counts. Children with no upstream (unlinked) or an unparseable one are ignored.
+    The parent is loaded once with its children, so the cost doesn't grow with a query per child.
+    """
+    try:
+        wanted_key = UsageKey.from_string(upstream_ref)
+    except InvalidKeyError:
+        # Let the normal create-and-sync path report the bad key.
+        return None
+    parent = store.get_item(parent_key, depth=1)
+    for child in parent.get_children():
+        child_upstream = getattr(child, "upstream", None)
+        if not child_upstream:
+            continue
+        try:
+            if UsageKey.from_string(child_upstream) == wanted_key:
+                return child
+        except InvalidKeyError:
+            continue
+    return None
+
+
 @login_required
 @expect_json
 def _create_block(request):
@@ -686,36 +714,52 @@ def _create_block(request):
                 status=400,
             )
 
-    created_block = create_xblock(
-        parent_locator=parent_locator,
-        user=request.user,
-        category=category,
-        display_name=request.json.get("display_name"),
-        boilerplate=request.json.get("boilerplate"),
-    )
+    store = modulestore()
+    with store.bulk_operations(usage_key.course_key):
+        upstream_ref = request.json.get("library_content_key")
+        if upstream_ref and usage_key.block_type == "itembank":
+            # A problem bank never needs two copies of the same library component: a duplicate would change how
+            # often learners see that problem. If the bank already has this component, skip it instead of adding
+            # it again. A 200 (not an error) lets clients that add components one after another keep going.
+            existing_child = _find_child_with_upstream(store, usage_key, upstream_ref)
+            if existing_child is not None:
+                return JsonResponse({
+                    "locator": str(existing_child.location),
+                    "courseKey": str(existing_child.location.course_key),
+                    "upstreamRef": upstream_ref,
+                    "parent_locator": parent_locator,
+                    "skipped_duplicate": True,
+                })
 
-    response = {
-        "locator": str(created_block.location),
-        "courseKey": str(created_block.location.course_key),
-    }
-    # If it contains library_content_key, the block is being imported from a v2 library
-    # so it needs to be synced with upstream block.
-    if upstream_ref := request.json.get("library_content_key"):
-        # Set `created_block.upstream` and then sync this with the upstream (library) version.
-        created_block.upstream = upstream_ref
-        try:
-            store = modulestore()
-            static_file_notices = sync_library_content(created_block, request, store)
-        except BadUpstream as exc:
-            _delete_item(created_block.location, request.user)
-            log.exception(
-                f"Could not sync to new block at '{created_block.usage_key}' "
-                f"using provided library_content_key='{upstream_ref}'"
-            )
-            return JsonResponse({"error": str(exc)}, status=400)
-        response["upstreamRef"] = upstream_ref
-        response["static_file_notices"] = asdict(static_file_notices)
-        response["parent_locator"] = parent_locator
+        created_block = create_xblock(
+            parent_locator=parent_locator,
+            user=request.user,
+            category=category,
+            display_name=request.json.get("display_name"),
+            boilerplate=request.json.get("boilerplate"),
+        )
+
+        response = {
+            "locator": str(created_block.location),
+            "courseKey": str(created_block.location.course_key),
+        }
+        # If it contains library_content_key, the block is being imported from a v2 library
+        # so it needs to be synced with upstream block.
+        if upstream_ref:
+            # Set `created_block.upstream` and then sync this with the upstream (library) version.
+            created_block.upstream = upstream_ref
+            try:
+                static_file_notices = sync_library_content(created_block, request, store)
+            except BadUpstream as exc:
+                _delete_item(created_block.location, request.user)
+                log.exception(
+                    f"Could not sync to new block at '{created_block.usage_key}' "
+                    f"using provided library_content_key='{upstream_ref}'"
+                )
+                return JsonResponse({"error": str(exc)}, status=400)
+            response["upstreamRef"] = upstream_ref
+            response["static_file_notices"] = asdict(static_file_notices)
+            response["parent_locator"] = parent_locator
 
     return JsonResponse(response)
 

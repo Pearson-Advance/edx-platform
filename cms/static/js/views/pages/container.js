@@ -2,8 +2,8 @@
  * XBlockContainerPage is used to display Studio's container page for an xblock which has children.
  * This page allows the user to understand and manipulate the xblock and its children.
  */
-define(['jquery', 'underscore', 'backbone', 'gettext', 'js/views/pages/base_page',
-    'common/js/components/utils/view_utils', 'js/views/container', 'js/views/xblock',
+define(['jquery', 'underscore', 'backbone', 'gettext', 'edx-ui-toolkit/js/utils/string-utils',
+    'js/views/pages/base_page', 'common/js/components/utils/view_utils', 'js/views/container', 'js/views/xblock',
     'js/views/components/add_xblock', 'js/views/modals/edit_xblock', 'js/views/modals/move_xblock_modal',
     'js/models/xblock_info', 'js/views/xblock_string_field_editor', 'js/views/xblock_access_editor',
     'js/views/pages/container_subviews', 'js/views/unit_outline', 'js/views/utils/xblock_utils',
@@ -11,7 +11,7 @@ define(['jquery', 'underscore', 'backbone', 'gettext', 'js/views/pages/base_page
     'js/views/utils/tagging_drawer_utils', 'js/utils/module', 'js/views/modals/preview_v2_library_changes',
     'js/views/modals/select_v2_library_content'
 ],
-function($, _, Backbone, gettext, BasePage,
+function($, _, Backbone, gettext, StringUtils, BasePage,
     ViewUtils, ContainerView, XBlockView,
     AddXBlockComponent, EditXBlockModal, MoveXBlockModal,
     XBlockInfo, XBlockStringFieldEditor, XBlockAccessEditor,
@@ -640,6 +640,8 @@ function($, _, Backbone, gettext, BasePage,
                 // Note: adding all the XBlocks in parallel will cause a race condition 😢 so we have to add
                 // them one at a time:
 
+                // The server skips components the problem bank already contains, flagging them `skipped_duplicate`.
+                const counts = { added: 0, skipped: 0 };
                 let lastAdded = $.when();
                 for (const { usageKey, blockType } of selectedBlocks) {
                     const addData = {
@@ -648,14 +650,78 @@ function($, _, Backbone, gettext, BasePage,
                         parent_locator: itemBankBlockId,
                     };
                     lastAdded = lastAdded.then(() => (
-                        $.postJSON(this.getURLRoot() + '/', addData, doneAddingBlock)
+                        $.postJSON(this.getURLRoot() + '/', addData).then((addResult) => {
+                            if (addResult.skipped_duplicate) {
+                                // Nothing was created, so there is no new block to render.
+                                counts.skipped += 1;
+                            } else {
+                                counts.added += 1;
+                                doneAddingBlock(addResult);
+                            }
+                        })
                     ));
                 }
-                // Now we actually add the block:
-                ViewUtils.runOperationShowingMessage(gettext('Adding'), () => {
-                    return lastAdded.done(() => { doneAddingAllBlocks() });
+                // Show "Adding" while the components are added. It has no minimum display time: the result
+                // message appears in the same place, and a delayed hide would remove that message instead.
+                const addingNotification = new NotificationView.Mini({ title: gettext('Adding'), minShown: 0 });
+                addingNotification.show();
+                // If a request fails, the rest of the selection isn't added. Studio reports the error; still refresh
+                // and say what was skipped before it, so the author can see what happened.
+                lastAdded.always(() => {
+                    addingNotification.hide();
+                    // Report before refreshing, so a problem while refreshing can't hide the result.
+                    this.showAddToBankResult(counts.added, counts.skipped, lastAdded.state() === 'rejected');
+                    doneAddingAllBlocks();
                 });
             }, this.options.isIframeEmbed);
+        },
+
+        /**
+         * Tell the author how many of the components they chose to add to a problem bank were skipped because the
+         * bank already contained them. Says nothing if none were skipped.
+         *
+         * When embedded in the course authoring MFE, the counts are sent to the MFE to show, because a
+         * notification drawn inside the iframe (which is sized to its full content) may be off-screen.
+         */
+        showAddToBankResult: function(added, skipped, failed) {
+            if (!skipped) {
+                return;
+            }
+            if (this.options.isIframeEmbed) {
+                // The MFE words and translates the message itself.
+                this.postMessageToParent({
+                    type: 'addToBankResult',
+                    message: 'Report components skipped when adding to a problem bank',
+                    payload: { added, skipped, failed },
+                });
+                return;
+            }
+            let message;
+            if (!added && !failed) {
+                message = gettext(
+                    'All the selected components are already in this problem bank. Nothing was added.'
+                );
+            } else {
+                message = StringUtils.interpolate(
+                    ngettext(
+                        '{skipped} was already in this problem bank and was skipped.',
+                        '{skipped} were already in this problem bank and were skipped.',
+                        skipped
+                    ),
+                    { skipped }
+                );
+                if (added) {
+                    message = StringUtils.interpolate(
+                        ngettext('Added {added} component.', 'Added {added} components.', added),
+                        { added }
+                    ) + ' ' + message;
+                }
+            }
+            new NotificationView.Info({
+                title: message,
+                closeIcon: true,
+                maxShown: 10000,
+            }).show();
         },
 
         /**

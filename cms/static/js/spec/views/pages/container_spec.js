@@ -10,6 +10,8 @@ import EditHelpers from 'js/spec_helpers/edit_helpers';
 import ContainerPage from 'js/views/pages/container';
 import PagedContainerPage from 'js/views/pages/paged_container';
 import XBlockInfo from 'js/models/xblock_info';
+import NotificationView from 'common/js/components/views/feedback_notification';
+import SelectV2LibraryContent from 'js/views/modals/select_v2_library_content';
 import ComponentTemplates from 'js/collections/component_template';
 import Course from 'js/models/course';
 import 'jquery.simulate';
@@ -152,6 +154,168 @@ function parameterized_suite(label, globalPageOptions) {
                 expect(containerPage.$('.xblock-header').length).toBe(9);
                 expect(containerPage.$('.wrapper-xblock .level-nesting')).not.toHaveClass('is-hidden');
                 expect(containerPage.$('.xblock-field-input')).not.toHaveClass('is-hidden');
+            });
+        });
+
+        describe('Add component buttons when embedded in the authoring MFE', function() {
+            it('removes the buttons for a unit, since the MFE renders its own', function() {
+                renderContainerPage(this, mockContainerXBlockHtml, {isIframeEmbed: true});
+                expect(containerPage.$('.add-xblock-component').length).toBe(0);
+            });
+
+            it('keeps the buttons for a content experiment, where the MFE renders none', function() {
+                model.set('category', 'split_test');
+                renderContainerPage(this, mockContainerXBlockHtml, {isIframeEmbed: true});
+                // One panel per experiment group, each with its own component buttons.
+                expect(containerPage.$('.add-xblock-component').length).toBe(2);
+                expect(containerPage.$('.add-xblock-component-button').length).toBeGreaterThan(0);
+            });
+        });
+
+        describe('Adding library components to a problem bank', function() {
+            var bankLocator = 'locator-bank',
+                selectedBlocks = [
+                    {usageKey: 'lb:org:lib:problem:p1', blockType: 'problem'},
+                    {usageKey: 'lb:org:lib:problem:p2', blockType: 'problem'},
+                    {usageKey: 'lb:org:lib:problem:p3', blockType: 'problem'}
+                ],
+                addToBank, respondToAdd, expectAddRequest;
+
+            // Open the picker on a problem bank and submit `blocks`, as the picker would.
+            addToBank = function(blocks) {
+                var bankElement = $('<div class="studio-xblock-wrapper"></div>').attr('data-locator', bankLocator);
+                spyOn(containerPage, 'findXBlockElement').and.returnValue(bankElement);
+                spyOn(containerPage, 'refreshXBlock');
+                spyOn(containerPage, 'onNewXBlock');
+                spyOn(containerPage, 'postMessageToParent');
+                spyOn(SelectV2LibraryContent.prototype, 'showComponentPicker').and.callFake(
+                    function(url, onSelect) { onSelect(blocks); }
+                );
+                containerPage.showSelectV2LibraryContent({preventDefault: function() {}, target: bankElement});
+            };
+
+            expectAddRequest = function(usageKey) {
+                AjaxHelpers.expectJsonRequest(requests, 'POST', '/xblock/', {
+                    library_content_key: usageKey,
+                    category: 'problem',
+                    parent_locator: bankLocator
+                });
+            };
+
+            respondToAdd = function(locator, skipped) {
+                var response = {locator: locator, courseKey: 'course-v1:org+c+r'};
+                if (skipped) {
+                    response.skipped_duplicate = true;
+                }
+                AjaxHelpers.respondWithJson(requests, response);
+            };
+
+            it('tells the MFE how many components were added and skipped', function() {
+                renderContainerPage(this, mockContainerXBlockHtml, {isIframeEmbed: true});
+                addToBank(selectedBlocks);
+
+                expectAddRequest('lb:org:lib:problem:p1');
+                respondToAdd('locator-p1', true);
+                expectAddRequest('lb:org:lib:problem:p2');
+                respondToAdd('locator-p2', false);
+                expectAddRequest('lb:org:lib:problem:p3');
+                respondToAdd('locator-p3', true);
+
+                expect(containerPage.refreshXBlock).toHaveBeenCalled();
+                expect(containerPage.postMessageToParent).toHaveBeenCalledWith(jasmine.objectContaining({
+                    type: 'addToBankResult',
+                    payload: {added: 1, skipped: 2, failed: false}
+                }));
+            });
+
+            it('says nothing extra when no components were skipped', function() {
+                renderContainerPage(this, mockContainerXBlockHtml, {isIframeEmbed: true});
+                addToBank(selectedBlocks.slice(0, 1));
+                respondToAdd('locator-p1', false);
+
+                expect(containerPage.refreshXBlock).toHaveBeenCalled();
+                expect(containerPage.postMessageToParent).not.toHaveBeenCalledWith(
+                    jasmine.objectContaining({type: 'addToBankResult'})
+                );
+            });
+
+            it('shows a notification in Studio when every component was skipped', function() {
+                var notificationSpy = spyOn(NotificationView.Info.prototype, 'show');
+                renderContainerPage(this, mockContainerXBlockHtml);
+                addToBank(selectedBlocks.slice(0, 2));
+                respondToAdd('locator-p1', true);
+                respondToAdd('locator-p2', true);
+
+                expect(notificationSpy).toHaveBeenCalled();
+                expect(notificationSpy.calls.mostRecent().object.options.title).toBe(
+                    'All the selected components are already in this problem bank. Nothing was added.'
+                );
+                expect(containerPage.postMessageToParent).not.toHaveBeenCalled();
+            });
+
+            it('shows the added and skipped counts in a Studio notification', function() {
+                var notificationSpy = spyOn(NotificationView.Info.prototype, 'show');
+                renderContainerPage(this, mockContainerXBlockHtml);
+                addToBank(selectedBlocks);
+                respondToAdd('locator-p1', true);
+                respondToAdd('locator-p2', false);
+                respondToAdd('locator-p3', false);
+
+                expect(notificationSpy.calls.mostRecent().object.options.title).toBe(
+                    'Added 2 components. 1 was already in this problem bank and was skipped.'
+                );
+            });
+
+            it('does not render a new block for a skipped component on the problem bank page', function() {
+                renderContainerPage(this, mockContainerXBlockHtml, {isIframeEmbed: true});
+                // Viewing the problem bank's own page.
+                containerPage.model.set('id', bankLocator);
+                addToBank(selectedBlocks.slice(0, 2));
+                respondToAdd('locator-p1', true);
+                respondToAdd('locator-p2', false);
+
+                expect(containerPage.onNewXBlock).toHaveBeenCalledTimes(1);
+                expect(containerPage.onNewXBlock.calls.mostRecent().args[3].locator).toBe('locator-p2');
+            });
+
+            it('adds a selection once, even after the picker was opened before in the MFE', function() {
+                var firstCallback = jasmine.createSpy('firstCallback'),
+                    secondCallback = jasmine.createSpy('secondCallback'),
+                    sendSelection = function() {
+                        window.dispatchEvent(new MessageEvent('message', {
+                            data: {type: 'addSelectedComponentsToBank', payload: {selectedComponents: selectedBlocks}}
+                        }));
+                    };
+                spyOn(window.parent, 'postMessage');
+
+                // Opened once and closed in the MFE without adding (e.g. Cancel), then opened again.
+                new SelectV2LibraryContent().showComponentPicker('picker-url', firstCallback, true);
+                new SelectV2LibraryContent().showComponentPicker('picker-url', secondCallback, true);
+                sendSelection();
+                // A later message with no picker open is ignored.
+                sendSelection();
+
+                expect(firstCallback).not.toHaveBeenCalled();
+                expect(secondCallback).toHaveBeenCalledTimes(1);
+                expect(secondCallback).toHaveBeenCalledWith(selectedBlocks);
+            });
+
+            it('stops at a failed request and reports what was skipped before it', function() {
+                renderContainerPage(this, mockContainerXBlockHtml, {isIframeEmbed: true});
+                addToBank(selectedBlocks);
+                respondToAdd('locator-p1', true);
+                expectAddRequest('lb:org:lib:problem:p2');
+                AjaxHelpers.respondWithError(requests);
+
+                // The third component is never requested.
+                expect(AjaxHelpers.currentRequest(requests).url).toBe('/xblock/');
+                expect(JSON.parse(AjaxHelpers.currentRequest(requests).requestBody).library_content_key)
+                    .toBe('lb:org:lib:problem:p2');
+                expect(containerPage.refreshXBlock).toHaveBeenCalled();
+                expect(containerPage.postMessageToParent).toHaveBeenCalledWith(jasmine.objectContaining({
+                    type: 'addToBankResult',
+                    payload: {added: 0, skipped: 1, failed: true}
+                }));
             });
         });
 
